@@ -37,7 +37,7 @@ function showTyping() {
         <div class="typing-content">
             <span class="ai-icon">🤖</span>
 
-            <span>is thinking</span>
+            <span>is typing</span>
 
             <span class="typing-dots">
                 <span></span>
@@ -76,23 +76,14 @@ async function sendMessage() {
     if (!message) {
         return;
     }
-
-
-    // Show customer's message
     addMessage(message, 'user');
 
     messageInput.value = '';
-
-
-    // Disable input while AI is working
     sendButton.disabled = true;
 
     messageInput.disabled = true;
 
     sendButton.innerText = '...';
-
-
-    // Show AI thinking on LEFT side
     showTyping();
 
 
@@ -120,9 +111,6 @@ async function sendMessage() {
 
 
         const data = await response.json();
-
-
-        // Remove "AI is thinking..."
         removeTyping();
 
 

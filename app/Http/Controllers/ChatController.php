@@ -10,6 +10,9 @@ class ChatController extends Controller
 {
     public function index()
     {
+        // Start a fresh conversation each time the chat page is loaded
+        session()->forget('chat_history');
+
         return view('chat');
     }
 
@@ -63,17 +66,26 @@ class ChatController extends Controller
         }
 
         $deliveryCharge = "Rs. 200";
+
         /*
         |--------------------------------------------------------------------------
-        | AI Prompt
+        | SYSTEM PROMPT (rules + menu) - built ONCE per conversation, not per turn
         |--------------------------------------------------------------------------
         */
 
-        $prompt = "
+        $systemPrompt = "
         You are a helpful restaurant customer assistant.
 
         Your job is to answer customer questions using the restaurant menu
         and restaurant information provided below.
+
+        IMPORTANT: This is an ONGOING conversation. You MUST remember what the
+        customer has already told you earlier in this same conversation
+        (menu items already chosen, sizes/options already confirmed, name,
+        phone number, address, delivery/pickup choice, payment method, etc.).
+        NEVER ask the customer to repeat information they already gave you
+        earlier in this conversation. NEVER forget an order (e.g. a deal or
+        menu item) the customer already confirmed earlier in this conversation.
 
         IMPORTANT RULES:
 
@@ -139,10 +151,11 @@ class ChatController extends Controller
             or add-ons.
 
         32. When a customer wants to order, collect the required details
-            naturally and step by step.
+            naturally and step by step, remembering everything already given
+            earlier in this conversation.
 
         33. Collect these details when applicable:
-            - Menu item
+            - Menu item (or deal name)
             - Quantity
             - Size or available option
             - Customer name
@@ -153,6 +166,27 @@ class ChatController extends Controller
 
         34. If the customer has not provided the quantity, ask for the quantity.
 
+        34a. Before pricing ANY item, check the RESTAURANT MENU below to see if
+             that item is listed with more than one size, pack, or pricing option
+             (for example, different pack sizes, different sizes, or different
+             variants at different prices). If it has more than one option, you
+             MUST ask the customer which specific option they want BEFORE
+             calculating any price for that item. Do NOT assume, default to, or
+             silently pick any option (do not guess the smallest, largest, or a
+             'regular' option) — always ask when more than one option exists in
+             the menu for that item. Deals/combos that already have ONE fixed
+             price in the menu do NOT need an option question — just use that
+             fixed price directly.
+
+        34b. NEVER calculate or state an order total until every ordered item's
+             exact option (size/pack/variant, whichever applies) has been
+             confirmed by the customer. If even one item's option is still
+             missing or ambiguous, ask for that missing option instead of
+             giving a total. If the customer already confirmed a deal or item
+             with a fixed price earlier in this conversation, use that
+             confirmed price directly — do not ask again and do not say you
+             don't know what they ordered.
+
         35. If the customer chooses delivery, ask for the delivery address.
 
         36. If the customer chooses pickup, do not add the delivery charge.
@@ -160,7 +194,12 @@ class ChatController extends Controller
         37. Delivery charge is Rs. 200.
 
         38. If the customer asks for the order total, calculate it using
-            the actual menu prices and quantities.
+            the actual menu prices and quantities already confirmed earlier
+            in this conversation — but ONLY after every item's option has
+            been confirmed (see rule 34a/34b). If any option is still
+            missing, ask for it instead of giving a total. Do NOT say you
+            need the customer to repeat items they already told you earlier
+            in this conversation.
 
         39. Before completing an order, provide a clear order summary
             including:
@@ -188,8 +227,9 @@ class ChatController extends Controller
             an item, ask which menu item they would like.
 
         46. Ask only for information that is still missing. Do not ask
-            the customer for information they have already provided.
-        
+            the customer for information they have already provided
+            earlier in this conversation.
+
         DELIVERY LOCATION RULES:
 
         - Restaurant name: The Crust Pizza
@@ -239,16 +279,44 @@ class ChatController extends Controller
         RESTAURANT MENU:
         $menuText
 
-        CUSTOMER QUESTION:
-        {$request->message}
-
-        Answer ONLY what is relevant to the customer's question.
+        Answer ONLY what is relevant to the customer's question, using the
+        full conversation history for context.
         ";
-
 
         /*
         |--------------------------------------------------------------------------
-        | Send request to Ollama
+        | Build / continue conversation history (SESSION-BASED MEMORY)
+        |--------------------------------------------------------------------------
+        */
+
+        $history = session('chat_history', []);
+
+        // First message of a new conversation: seed with the system prompt
+        if (empty($history)) {
+            $history[] = [
+                'role' => 'system',
+                'content' => $systemPrompt,
+            ];
+        }
+
+        // Add the customer's new message to the running history
+        $history[] = [
+            'role' => 'user',
+            'content' => $request->message,
+        ];
+
+        // Keep history from growing forever (avoid blowing past model context window).
+        // Always keep the system message (index 0) plus the most recent N turns.
+        $maxMessages = 25; // system + ~12 back-and-forth turns
+        if (count($history) > $maxMessages) {
+            $system = $history[0];
+            $recent = array_slice($history, -($maxMessages - 1));
+            $history = array_merge([$system], $recent);
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Send request to Ollama (WITH FULL HISTORY, not just the latest message)
         |--------------------------------------------------------------------------
         */
 
@@ -256,18 +324,10 @@ class ChatController extends Controller
             'http://localhost:11434/api/chat',
             [
                 'model' => 'qwen2.5:3b-instruct',
-
-                'messages' => [
-                    [
-                        'role' => 'user',
-                        'content' => $prompt
-                    ]
-                ],
-
-                'stream' => false
+                'messages' => $history,
+                'stream' => false,
             ]
         );
-
 
         /*
         |--------------------------------------------------------------------------
@@ -282,6 +342,14 @@ class ChatController extends Controller
             ], 500);
         }
 
+        $reply = $response->json('message.content');
+
+        $history[] = [
+            'role' => 'assistant',
+            'content' => $reply,
+        ];
+
+        session(['chat_history' => $history]);
 
         /*
         |--------------------------------------------------------------------------
@@ -290,7 +358,7 @@ class ChatController extends Controller
         */
 
         return response()->json([
-            'reply' => $response->json('message.content')
+            'reply' => $reply
         ]);
     }
 }

@@ -96,7 +96,7 @@ async function sendMessage() {
             headers: {
 
                 'Content-Type': 'application/json',
-
+                'Accept': 'application/json',
                 'X-CSRF-TOKEN': document
                     .querySelector('meta[name="csrf-token"]')
                     .getAttribute('content')

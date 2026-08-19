@@ -8,13 +8,30 @@ use thiagoalessio\TesseractOCR\TesseractOCR;
 
 class ChatController extends Controller
 {
+    /*
+    |--------------------------------------------------------------------------
+    | CHAT PAGE
+    |--------------------------------------------------------------------------
+    */
+
     public function index()
     {
-        // Start a fresh conversation each time the chat page is loaded
-        session()->forget('chat_history');
+        // Start a completely new conversation
+        session()->forget([
+            'chat_history',
+            'customer_info',
+            'order_info',
+        ]);
 
         return view('chat');
     }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | MAIN CHAT
+    |--------------------------------------------------------------------------
+    */
 
     public function chat(Request $request)
     {
@@ -22,343 +39,1278 @@ class ChatController extends Controller
             'message' => 'required|string',
         ]);
 
+        $userMessage = trim($request->message);
+
         /*
         |--------------------------------------------------------------------------
-        | Read restaurant menu images using OCR
+        | 1. LOAD MENU
         |--------------------------------------------------------------------------
         */
 
-        $menuFile = storage_path('app/menu.txt');
+        $menuText = $this->getMenu();
 
-        $menuText = '';
 
-        if (file_exists($menuFile) && filesize($menuFile) > 0) {
-            $menuText = file_get_contents($menuFile);
-        } else {
+        /*
+        |--------------------------------------------------------------------------
+        | 2. LOAD CUSTOMER INFORMATION
+        |--------------------------------------------------------------------------
+        |
+        | Laravel is the source of truth.
+        |
+        | Nothing here is hard-coded for a specific customer.
+        |
+        */
 
-            $menuPath = public_path('menu');
+        $customerInfo = session('customer_info', [
+            'name'           => null,
+            'phone'          => null,
+            'area'           => null,
+            'address'        => null,
+            'delivery'       => null,
+            'payment_method' => null,
+        ]);
 
-            $images = glob(
-                $menuPath . '/*.{jpg,jpeg,png}',
-                GLOB_BRACE
-            );
 
-            foreach ($images as $image) {
+        /*
+        |--------------------------------------------------------------------------
+        | 3. LOAD ORDER INFORMATION
+        |--------------------------------------------------------------------------
+        */
 
-                try {
+        $orderInfo = session('order_info', [
+            'items' => [],
+        ]);
 
-                    $text = (new TesseractOCR($image))
-                        ->lang('eng')
-                        ->psm(6)
-                        ->run();
 
-                    $fileName = basename($image);
+        /*
+        |--------------------------------------------------------------------------
+        | 4. NORMALIZE MESSAGE
+        |--------------------------------------------------------------------------
+        */
 
-                    $menuText .= "\n\n";
-                    $menuText .= "===== MENU PAGE: {$fileName} =====\n";
-                    $menuText .= $text;
-                } catch (\Exception $e) {
+        $normalized = strtolower(
+            preg_replace('/\s+/', ' ', $userMessage)
+        );
 
-                    continue;
-                }
-            }
-            file_put_contents($menuFile, $menuText);
+
+        /*
+        |--------------------------------------------------------------------------
+        | 5. GREETING
+        |--------------------------------------------------------------------------
+        |
+        | Do NOT send greetings to Ollama.
+        |
+        */
+
+        if ($this->isGreeting($userMessage)) {
+
+            $reply = $this->getGreetingReply($userMessage);
+
+            return response()->json([
+                'reply' => $reply,
+            ]);
         }
 
-        $deliveryCharge = "Rs. 200";
 
         /*
         |--------------------------------------------------------------------------
-        | SYSTEM PROMPT (rules + menu) - built ONCE per conversation, not per turn
+        | 6. EXTRACT CUSTOMER INFORMATION
+        |--------------------------------------------------------------------------
+        |
+        | This is dynamic.
+        |
+        | Example:
+        |
+        | "deliver on Kashmir Plaza"
+        |
+        | becomes:
+        |
+        | area = Kashmir Plaza
+        | delivery = true
+        |
+        | No area is hard-coded anywhere.
+        |
+        */
+
+        $this->extractCustomerInformation(
+            $userMessage,
+            $customerInfo
+        );
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | 7. SAVE CUSTOMER INFORMATION IMMEDIATELY
         |--------------------------------------------------------------------------
         */
 
-        $systemPrompt = "
-        You are a helpful restaurant customer assistant.
+        session([
+            'customer_info' => $customerInfo,
+            'order_info'    => $orderInfo,
+        ]);
 
-        Your job is to answer customer questions using the restaurant menu
-        and restaurant information provided below.
-
-        IMPORTANT: This is an ONGOING conversation. You MUST remember what the
-        customer has already told you earlier in this same conversation
-        (menu items already chosen, sizes/options already confirmed, name,
-        phone number, address, delivery/pickup choice, payment method, etc.).
-        NEVER ask the customer to repeat information they already gave you
-        earlier in this conversation. NEVER forget an order (e.g. a deal or
-        menu item) the customer already confirmed earlier in this conversation.
-
-        IMPORTANT RULES:
-
-        1. Use ONLY the information provided below.
-        2. NEVER invent menu items.
-        3. NEVER invent menu prices.
-        4. NEVER invent ingredients.
-        5. Carefully search ALL menu pages before saying an item is unavailable.
-        6. OCR text may contain formatting mistakes, so understand the extracted text carefully.
-        7. If a menu item and its price are available, provide the exact information.
-        8. If an ingredient or description is available, provide it.
-        9. If the requested MENU information is not available, politely say that
-        the information is not available.
-        10. If the customer asks about opening time, say the restaurant opens at 11:00 AM.
-        11. If the customer asks about closing time, say the restaurant closes at 11:00 PM.
-        12. If the customer asks about restaurant timings or opening hours, provide 11:00 AM to 11:00 PM.
-        13. Do not say that opening or closing times are unavailable.
-
-        DELIVERY RULES:
-
-        14. The restaurant delivery charge is ALWAYS Rs. 200.
-        15. If the customer asks whether you deliver to a LOCATION, answer that
-            the delivery charge is Rs. 200.
-        16. A location mentioned by the customer does NOT mean they are asking
-            about menu availability in that location.
-        17. NEVER say that menu items are unavailable in a location unless the
-            restaurant has explicitly provided location-based menu information.
-        18. NEVER say things like:
-            'I don't have any menu items available in this area.'
-        19. If the customer asks:
-            'Do you deliver to [any location name]?'
-            respond that the delivery charge is Rs. 200 and, if delivery
-            availability for that specific location is not explicitly known, say:
-            'Our delivery charge is Rs. 200. Please confirm delivery availability
-            for your location with the restaurant.'
-        20. If the customer only asks:
-            'What is the delivery charge to [any location name]?'
-            simply answer:
-            'The delivery charge is Rs. 200.'
-        21. Do NOT use the menu to determine whether a particular location has
-            particular food items.
-
-        GENERAL BEHAVIOR:
-
-        22. Be friendly and concise.
-        23. If the customer asks for recommendations, recommend ONLY items
-            found in the menu.
-        24. If the customer asks about prices, provide the menu price.
-        25. Do not confuse menu prices with the delivery charge.
-        26. Answer the customer's actual question only.
-        27. Do not add unrelated information.
-        28. Do not provide information about the restaurant's location, hours, or contact
-            information unless the customer specifically asks for it.
-
-        ORDER ASSISTANCE:
-
-        29. If the customer wants to order food, act as an order-taking assistant.
-
-        30. Only allow the customer to order items that actually exist
-            in the restaurant menu.
-
-        31. Never invent menu items, prices, ingredients, sizes, flavors,
-            or add-ons.
-
-        32. When a customer wants to order, collect the required details
-            naturally and step by step, remembering everything already given
-            earlier in this conversation.
-
-        33. Collect these details when applicable:
-            - Menu item (or deal name)
-            - Quantity
-            - Size or available option
-            - Customer name
-            - Delivery or pickup
-            - Delivery address if delivery is selected
-            - Customer phone number
-            - Payment method
-
-        34. If the customer has not provided the quantity, ask for the quantity.
-
-        34a. Before pricing ANY item, check the RESTAURANT MENU below to see if
-             that item is listed with more than one size, pack, or pricing option
-             (for example, different pack sizes, different sizes, or different
-             variants at different prices). If it has more than one option, you
-             MUST ask the customer which specific option they want BEFORE
-             calculating any price for that item. Do NOT assume, default to, or
-             silently pick any option (do not guess the smallest, largest, or a
-             'regular' option) — always ask when more than one option exists in
-             the menu for that item. Deals/combos that already have ONE fixed
-             price in the menu do NOT need an option question — just use that
-             fixed price directly.
-
-        34b. NEVER calculate or state an order total until every ordered item's
-             exact option (size/pack/variant, whichever applies) has been
-             confirmed by the customer. If even one item's option is still
-             missing or ambiguous, ask for that missing option instead of
-             giving a total. If the customer already confirmed a deal or item
-             with a fixed price earlier in this conversation, use that
-             confirmed price directly — do not ask again and do not say you
-             don't know what they ordered.
-
-        35. If the customer chooses delivery, ask for the delivery address.
-
-        36. If the customer chooses pickup, do not add the delivery charge.
-
-        37. Delivery charge is Rs. 200.
-
-        38. If the customer asks for the order total, calculate it using
-            the actual menu prices and quantities already confirmed earlier
-            in this conversation — but ONLY after every item's option has
-            been confirmed (see rule 34a/34b). If any option is still
-            missing, ask for it instead of giving a total. Do NOT say you
-            need the customer to repeat items they already told you earlier
-            in this conversation.
-
-        39. Before completing an order, provide a clear order summary
-            including:
-            - Items
-            - Quantities
-            - Item prices
-            - Delivery charge if applicable
-            - Final total
-
-        40. Ask the customer to confirm the order after showing the summary.
-
-        41. IMPORTANT: This chatbot does NOT directly place or submit orders.
-
-        42. NEVER tell the customer that an order has been placed,
-            confirmed, accepted, or sent to the restaurant.
-
-        43. After the customer confirms the order, tell them that their
-            order details are ready and that they should contact the
-            restaurant for final confirmation.
-
-        44. If the customer only asks about a menu item or price,
-            do NOT start collecting order details.
-
-        45. If the customer says they want to order but has not selected
-            an item, ask which menu item they would like.
-
-        46. Ask only for information that is still missing. Do not ask
-            the customer for information they have already provided
-            earlier in this conversation.
-
-        DELIVERY LOCATION RULES:
-
-        - Restaurant name: The Crust Pizza
-        - Restaurant location: Gujrat Branch, Near Ramtalai Chowk, GT Road
-        - Delivery charge is ALWAYS Rs. 200 for any area confirmed as within delivery range.
-
-        - KNOWN DELIVERY AREAS (confirmed within range, near Ramtalai Chowk, Gujrat):
-          Bakhshupura, Katchri Road, GTS Chowk, Azeez Shaheed Road, Changher Colony,
-          Ferozabad, Al Nabi Colony, Zafar Colony, Shaheen Chowk, Servis Industries area,
-          Shahdolla Town, Shahdolla Chowk, Shahdolla Bazar, Muhammad Pura, Deputy Yar
-          Muhammad, Kamal Pura, Kanianwali, Chowk Nawab Sahib, Ghrib Pura, Chowk Pakistan,
-          Kucha Pandi, Sabzi Mandi, Civil Lines, Model Town, Satellite Town Gujrat,
-          Islamabad Road, Sialkot Road, Bhimber Road, Rasool Road, Jalalpur Jattan Road,
-          Eid Gah, Gujrat Fort area,
-          and any area explicitly listed here.
-
-        - If the customer's location matches or is clearly part of one of the KNOWN
-          DELIVERY AREAS above, say:
-          'Yes, we deliver to your area. The delivery charge is Rs. 200.'
-
-        - If the customer's location is NOT in the KNOWN DELIVERY AREAS list, do NOT
-          guess or assume distance. Instead say:
-          'I'm not 100% sure if we currently deliver to that area. Our delivery charge
-          is Rs. 200 — please share your exact area/landmark or contact the restaurant
-          directly at (053) 111 000 567 to confirm delivery availability.'
-
-        - NEVER estimate distance in kilometers yourself. NEVER guess whether an
-          unlisted area is 'too far' or 'close enough' based on your own geography
-          knowledge — always fall back to the message above for unlisted areas.
-        - Never say that menu items are unavailable in a particular area.
-        - A customer's location only affects delivery availability, not menu availability.
-
-        RESTAURANT DELIVERY CHARGE:
-        Rs. 200
-        RESTAURANT OPENING TIME:
-        11:00 AM
-
-        RESTAURANT CLOSING TIME:
-        11:00 PM
-
-        Restaurant:
-        The Crust Pizza
-        Gujrat Branch
-        Address: Nazim Centre, Near Ramtalai Chowk, GT Road, Gujrat
-        Phone: (053) 111 000 567
-
-        RESTAURANT MENU:
-        $menuText
-
-        Answer ONLY what is relevant to the customer's question, using the
-        full conversation history for context.
-        ";
 
         /*
         |--------------------------------------------------------------------------
-        | Build / continue conversation history (SESSION-BASED MEMORY)
+        | 8. DIRECT CUSTOMER MEMORY QUESTIONS
+        |--------------------------------------------------------------------------
+        |
+        | These do NOT need Ollama.
+        |
+        | Laravel already knows the answer.
+        |
+        */
+
+        $memoryReply = $this->handleCustomerMemoryQuestion(
+            $userMessage,
+            $customerInfo
+        );
+
+        if ($memoryReply !== null) {
+
+            return response()->json([
+                'reply' => $memoryReply,
+            ]);
+        }
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | 9. DIRECT DELIVERY CHARGE
+        |--------------------------------------------------------------------------
+        |
+        | Delivery charge is fixed restaurant information.
+        |
+        */
+
+        if (
+            preg_match(
+                '/\b(delivery charge|delivery fee|delivery cost|delivery price)\b/i',
+                $userMessage
+            )
+            ||
+            preg_match(
+                '/\bhow much\b.*\bdelivery\b/i',
+                $userMessage
+            )
+        ) {
+
+            return response()->json([
+                'reply' => 'The delivery charge is Rs. 200.',
+            ]);
+        }
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | 10. BUILD CUSTOMER INFORMATION FOR AI
+        |--------------------------------------------------------------------------
+        */
+
+        $customerInformationText = $this->formatCustomerInfo(
+            $customerInfo
+        );
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | 11. BUILD ORDER INFORMATION FOR AI
+        |--------------------------------------------------------------------------
+        */
+
+        $orderInformationText = $this->formatOrderInfo(
+            $orderInfo
+        );
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | 12. SYSTEM PROMPT
+        |--------------------------------------------------------------------------
+        */
+
+        $systemPrompt = <<<PROMPT
+            You are the AI customer assistant for The Crust Pizza.
+
+            Your job is to understand the customer's message and respond naturally.
+
+            IMPORTANT ARCHITECTURE:
+
+            Laravel is the source of truth.
+
+            Laravel stores customer information and order information.
+
+            You MUST NOT invent information.
+
+            You MUST NOT guess information.
+
+            You MUST NOT assume information.
+
+            You MUST NOT create information that is not provided.
+
+            Use ONLY information available in:
+
+            - Restaurant Information
+            - Restaurant Menu
+            - Customer Information
+            - Order Information
+            - Conversation History
+
+            CUSTOMER MEMORY:
+
+            The CUSTOMER INFORMATION section contains information already provided by
+            the customer during this conversation.
+
+            Treat that information as factual.
+
+            If a customer asks about their own information, use the stored information.
+
+            For example:
+
+            Customer Information:
+            Area: customer's delivery area.
+
+            Customer:
+            What is my area?
+
+            Correct response:
+            Your delivery area is [customer's delivery area, if customer provide].
+
+            NEVER say that the information is unknown if it already exists in
+            CUSTOMER INFORMATION.
+
+            NEVER ask the customer to repeat information that already exists.
+
+            CUSTOMER INFORMATION IS DYNAMIC.
+
+            The area, name, phone, address, delivery choice and payment method may be
+            different for every customer.
+
+            Never assume a specific area.
+
+            Never assume a specific name.
+
+            Never assume a specific address.
+
+            Never assume a specific phone number.
+
+            LANGUAGE:
+
+            Reply naturally in the same language style used by the customer.
+
+            If the customer writes in English:
+            Reply in English.
+
+            If the customer writes in Roman Urdu:
+            Reply in Roman Urdu.
+
+            If the customer writes in Urdu:
+            Reply in Urdu.
+
+            If the customer mixes English and Roman Urdu:
+            Reply naturally in the same mixed style.
+
+            Do not force English.
+
+            Do not translate the customer's language unless necessary.
+
+            MENU:
+
+            The restaurant menu below is the ONLY source of menu information.
+
+            When the customer asks about menu items, use the menu.
+
+            If the customer asks for ALL items in a category, search the complete menu
+            and provide all matching items.
+
+            Do not invent menu items.
+
+            Do not invent prices.
+
+            Do not invent ingredients.
+
+            Do not invent sizes.
+
+            Do not invent deals.
+
+            Do not invent options.
+
+            If information is not present in the menu, say that the information is
+            not available.
+
+            PRICES:
+
+            Never guess a price.
+
+            Never invent a price.
+
+            Never perform unreliable mental arithmetic.
+
+            Use exact menu prices.
+
+            If Laravel has already provided an exact order total, use that total.
+
+            Do not change Laravel's calculated values.
+
+            DELIVERY:
+
+            The restaurant delivery charge is Rs. 200.
+
+            The customer's delivery area is stored dynamically in CUSTOMER INFORMATION.
+
+            If an area exists there, use that exact area.
+
+            Do not replace it with another area.
+
+            Do not invent delivery areas.
+
+            Do not assume an area is deliverable unless that information is available.
+
+            ORDER MEMORY:
+
+            Use ORDER INFORMATION and CUSTOMER INFORMATION.
+
+            Do not ask the customer for information that is already available.
+
+            Be concise.
+
+            Answer the customer's actual question.
+
+            Do not add unrelated information.
+
+            RESTAURANT INFORMATION:
+
+            Restaurant:
+            The Crust Pizza
+
+            Branch:
+            Gujrat Branch
+
+            Address:
+            Nazim Centre, Near Ramtalai Chowk, GT Road, Gujrat
+
+            Phone:
+            (053) 111 000 567
+
+            Opening:
+            11:00 AM
+
+            Closing:
+            11:00 PM
+
+            Delivery charge:
+            Rs. 200
+
+            CUSTOMER INFORMATION:
+
+            {$customerInformationText}
+
+            ORDER INFORMATION:
+
+            {$orderInformationText}
+
+            RESTAURANT MENU:
+
+            {$menuText}
+
+            FINAL RULE:
+
+            Never invent.
+
+            Never guess.
+
+            Never overwrite customer information with assumptions.
+
+            Use the customer's stored information when answering questions about the
+            customer.
+
+            PROMPT;
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | 13. LOAD CONVERSATION HISTORY
         |--------------------------------------------------------------------------
         */
 
         $history = session('chat_history', []);
 
-        // First message of a new conversation: seed with the system prompt
+
+        /*
+        |--------------------------------------------------------------------------
+        | 14. ALWAYS KEEP FRESH SYSTEM PROMPT
+        |--------------------------------------------------------------------------
+        */
+
         if (empty($history)) {
+
             $history[] = [
-                'role' => 'system',
+                'role'    => 'system',
+                'content' => $systemPrompt,
+            ];
+        } else {
+
+            $history[0] = [
+                'role'    => 'system',
                 'content' => $systemPrompt,
             ];
         }
 
-        // Add the customer's new message to the running history
-        $history[] = [
-            'role' => 'user',
-            'content' => $request->message,
-        ];
-
-        // Keep history from growing forever (avoid blowing past model context window).
-        // Always keep the system message (index 0) plus the most recent N turns.
-        $maxMessages = 25; // system + ~12 back-and-forth turns
-        if (count($history) > $maxMessages) {
-            $system = $history[0];
-            $recent = array_slice($history, -($maxMessages - 1));
-            $history = array_merge([$system], $recent);
-        }
 
         /*
         |--------------------------------------------------------------------------
-        | Send request to Ollama (WITH FULL HISTORY, not just the latest message)
+        | 15. ADD CURRENT USER MESSAGE
         |--------------------------------------------------------------------------
         */
 
-        $response = Http::timeout(120)->post(
-            'http://localhost:11434/api/chat',
-            [
-                'model' => 'qwen2.5:3b-instruct',
-                'messages' => $history,
-                'stream' => false,
-            ]
-        );
+        $history[] = [
+            'role'    => 'user',
+            'content' => $userMessage,
+        ];
+
 
         /*
         |--------------------------------------------------------------------------
-        | Ollama Error
+        | 16. LIMIT HISTORY
+        |--------------------------------------------------------------------------
+        |
+        | Small model ke liye history choti rakhna better hai.
+        |
+        */
+
+        $maxMessages = 10;
+
+        if (count($history) > $maxMessages) {
+
+            $system = $history[0];
+
+            $recent = array_slice(
+                $history,
+                - ($maxMessages - 1)
+            );
+
+            $history = array_merge(
+                [$system],
+                $recent
+            );
+        }
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | 17. SEND TO OLLAMA
+        |--------------------------------------------------------------------------
+        */
+
+        try {
+
+            $response = Http::timeout(90)->post(
+                'http://localhost:11434/api/chat',
+                [
+                    'model' => 'qwen2.5:3b-instruct',
+
+                    'messages' => $history,
+
+                    'stream' => false,
+
+                    'think' => false,
+
+                    'options' => [
+                        'temperature' => 0.1,
+                        'top_p'       => 0.2,
+                        'num_ctx'     => 4096,
+                    ],
+                ]
+            );
+        } catch (\Exception $e) {
+
+            return response()->json([
+                'error' => 'The AI assistant is currently unavailable.',
+            ], 500);
+        }
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | 18. OLLAMA ERROR
         |--------------------------------------------------------------------------
         */
 
         if ($response->failed()) {
 
             return response()->json([
-                'error' => 'Ollama is not responding.'
+                'error' => 'Ollama is not responding.',
             ], 500);
         }
 
-        $reply = $response->json('message.content');
-
-        $history[] = [
-            'role' => 'assistant',
-            'content' => $reply,
-        ];
-
-        session(['chat_history' => $history]);
 
         /*
         |--------------------------------------------------------------------------
-        | Return AI response
+        | 19. GET AI RESPONSE
+        |--------------------------------------------------------------------------
+        */
+
+        $reply = $response->json('message.content');
+
+
+        if (!$reply) {
+
+            return response()->json([
+                'error' => 'The AI returned an empty response.',
+            ], 500);
+        }
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | 20. SAVE ASSISTANT RESPONSE
+        |--------------------------------------------------------------------------
+        */
+
+        $history[] = [
+            'role'    => 'assistant',
+            'content' => $reply,
+        ];
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | 21. SAVE EVERYTHING
+        |--------------------------------------------------------------------------
+        */
+
+        session([
+            'chat_history' => $history,
+            'customer_info' => $customerInfo,
+            'order_info'    => $orderInfo,
+        ]);
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | 22. RETURN RESPONSE
         |--------------------------------------------------------------------------
         */
 
         return response()->json([
-            'reply' => $reply
+            'reply' => trim($reply),
         ]);
+    }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | GREETING DETECTOR
+    |--------------------------------------------------------------------------
+    */
+
+    private function isGreeting(string $message): bool
+    {
+        $message = trim($message);
+
+        return preg_match(
+            '/^(aoa|a\.o\.a|a\s*o\s*a|assalamualaikum|assalam o alaikum|assalam alaikum|asalamualaikum|asalam o alaikum)[!.,\s]*$/iu',
+            $message
+        ) === 1;
+    }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | GREETING RESPONSE
+    |--------------------------------------------------------------------------
+    */
+
+    private function getGreetingReply(string $message): string
+    {
+        /*
+        |--------------------------------------------------------------------------
+        | Roman Urdu / AOA style
+        |--------------------------------------------------------------------------
+        */
+
+        if (
+            preg_match(
+                '/^(aoa|a\.o\.a|a\s*o\s*a)$/iu',
+                trim($message)
+            )
+        ) {
+            return 'Wa Alaikum Salam! How can I help you?';
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Standard greeting
+        |--------------------------------------------------------------------------
+        */
+
+        return 'Wa Alaikum Salam! How can I help you?';
+    }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | CUSTOMER MEMORY QUESTIONS
+    |--------------------------------------------------------------------------
+    |
+    | Laravel answers these directly.
+    |
+    */
+
+    private function handleCustomerMemoryQuestion(
+        string $message,
+        array $customerInfo
+    ): ?string {
+
+        $messageLower = strtolower(trim($message));
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | AREA
+        |--------------------------------------------------------------------------
+        */
+
+        if (
+            preg_match(
+                '/\b(what is|what\'s|whats|where is|which is)\b.*\bmy\b.*\b(area|location)\b/i',
+                $message
+            )
+            ||
+            preg_match(
+                '/\bmy\s+(area|location)\b/i',
+                $message
+            )
+        ) {
+
+            if (!empty($customerInfo['area'])) {
+
+                return 'Your delivery area is ' .
+                    $customerInfo['area'] .
+                    '.';
+            }
+
+            return 'You have not provided a delivery area yet.';
+        }
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | NAME
+        |--------------------------------------------------------------------------
+        */
+
+        if (
+            preg_match(
+                '/\bwhat is my name\b/i',
+                $message
+            )
+            ||
+            preg_match(
+                '/\bwhat\'s my name\b/i',
+                $message
+            )
+        ) {
+
+            if (!empty($customerInfo['name'])) {
+
+                return 'Your name is ' .
+                    $customerInfo['name'] .
+                    '.';
+            }
+
+            return 'You have not provided your name yet.';
+        }
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | PHONE
+        |--------------------------------------------------------------------------
+        */
+
+        if (
+            preg_match(
+                '/\bwhat is my phone\b/i',
+                $message
+            )
+            ||
+            preg_match(
+                '/\bwhat is my phone number\b/i',
+                $message
+            )
+            ||
+            preg_match(
+                '/\bwhat\'s my phone number\b/i',
+                $message
+            )
+        ) {
+
+            if (!empty($customerInfo['phone'])) {
+
+                return 'Your phone number is ' .
+                    $customerInfo['phone'] .
+                    '.';
+            }
+
+            return 'You have not provided your phone number yet.';
+        }
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | ADDRESS
+        |--------------------------------------------------------------------------
+        */
+
+        if (
+            preg_match(
+                '/\bwhat is my address\b/i',
+                $message
+            )
+            ||
+            preg_match(
+                '/\bwhat\'s my address\b/i',
+                $message
+            )
+        ) {
+
+            if (!empty($customerInfo['address'])) {
+
+                return 'Your delivery address is ' .
+                    $customerInfo['address'] .
+                    '.';
+            }
+
+            return 'You have not provided your delivery address yet.';
+        }
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | DELIVERY / PICKUP
+        |--------------------------------------------------------------------------
+        */
+
+        if (
+            preg_match(
+                '/\bam i getting delivery\b/i',
+                $message
+            )
+            ||
+            preg_match(
+                '/\bis it delivery\b/i',
+                $message
+            )
+            ||
+            preg_match(
+                '/\bdelivery or pickup\b/i',
+                $message
+            )
+        ) {
+
+            if ($customerInfo['delivery'] === true) {
+                return 'Your order is set for delivery.';
+            }
+
+            if ($customerInfo['delivery'] === false) {
+                return 'Your order is set for pickup.';
+            }
+
+            return 'You have not selected delivery or pickup yet.';
+        }
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | PAYMENT METHOD
+        |--------------------------------------------------------------------------
+        */
+
+        if (
+            preg_match(
+                '/\bwhat is my payment method\b/i',
+                $message
+            )
+            ||
+            preg_match(
+                '/\bhow am i paying\b/i',
+                $message
+            )
+        ) {
+
+            if (!empty($customerInfo['payment_method'])) {
+
+                return 'Your payment method is ' .
+                    $customerInfo['payment_method'] .
+                    '.';
+            }
+
+            return 'You have not provided a payment method yet.';
+        }
+
+
+        return null;
+    }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | LOAD MENU
+    |--------------------------------------------------------------------------
+    */
+
+    private function getMenu(): string
+    {
+        $menuFile = storage_path('app/menu.txt');
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | USE EXISTING OCR TEXT
+        |--------------------------------------------------------------------------
+        */
+
+        if (
+            file_exists($menuFile) &&
+            filesize($menuFile) > 0
+        ) {
+
+            return file_get_contents($menuFile);
+        }
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | OCR MENU IMAGES
+        |--------------------------------------------------------------------------
+        */
+
+        $menuPath = public_path('menu');
+
+        $images = glob(
+            $menuPath . '/*.{jpg,jpeg,png}',
+            GLOB_BRACE
+        );
+
+        $menuText = '';
+
+
+        foreach ($images as $image) {
+
+            try {
+
+                $text = (new TesseractOCR($image))
+                    ->lang('eng')
+                    ->psm(6)
+                    ->run();
+
+                $fileName = basename($image);
+
+                $menuText .= "\n\n";
+                $menuText .= "===== MENU PAGE: {$fileName} =====\n";
+                $menuText .= $text;
+            } catch (\Exception $e) {
+
+                continue;
+            }
+        }
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | SAVE OCR RESULT
+        |--------------------------------------------------------------------------
+        */
+
+        if (!empty($menuText)) {
+
+            file_put_contents(
+                $menuFile,
+                $menuText
+            );
+        }
+
+
+        return $menuText;
+    }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | EXTRACT CUSTOMER INFORMATION
+    |--------------------------------------------------------------------------
+    |
+    | IMPORTANT:
+    |
+    | NO CUSTOMER AREA IS HARD-CODED.
+    |
+    |--------------------------------------------------------------------------
+    */
+
+    private function extractCustomerInformation(
+        string $message,
+        array &$customerInfo
+    ): void {
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | PHONE NUMBER
+        |--------------------------------------------------------------------------
+        */
+
+        if (
+            preg_match(
+                '/(?:\+92|0092|0)?3[0-9]{9}\b/',
+                $message,
+                $matches
+            )
+        ) {
+
+            $customerInfo['phone'] = trim($matches[0]);
+        }
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | NAME
+        |--------------------------------------------------------------------------
+        */
+
+        if (
+            preg_match(
+                '/\b(?:my name is|name is|i am|i\'m)\s+(.+?)(?:[,.!?]|$)/iu',
+                $message,
+                $matches
+            )
+        ) {
+
+            $name = trim($matches[1]);
+
+            $name = preg_replace(
+                '/\b(?:and|my phone|phone number|phone|area|location|address)\b.*$/iu',
+                '',
+                $name
+            );
+
+            $name = trim($name);
+
+            if ($name !== '') {
+
+                $customerInfo['name'] = $name;
+            }
+        }
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | ADDRESS
+        |--------------------------------------------------------------------------
+        */
+
+        if (
+            preg_match(
+                '/\b(?:my address is|address is|my address:)\s*(.+)$/iu',
+                $message,
+                $matches
+            )
+        ) {
+
+            $address = trim($matches[1]);
+
+            $address = preg_replace(
+                '/[?.!,]+$/',
+                '',
+                $address
+            );
+
+            if ($address !== '') {
+
+                $customerInfo['address'] = $address;
+            }
+        }
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | AREA - EXPLICIT
+        |--------------------------------------------------------------------------
+        |
+        | Examples:
+        |
+        | my area is Kashmir Plaza
+        | area is Model Town
+        | my location is Lahore
+        | location is Kashmir Plaza
+        |
+        |--------------------------------------------------------------------------
+        */
+
+        if (
+            preg_match(
+                '/\b(?:my area is|area is|my location is|location is)\s*(.+)$/iu',
+                $message,
+                $matches
+            )
+        ) {
+
+            $area = trim($matches[1]);
+
+            $area = preg_replace(
+                '/[?.!,]+$/',
+                '',
+                $area
+            );
+
+            if ($area !== '') {
+
+                $customerInfo['area'] = $area;
+            }
+        }
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | AREA - DELIVERY PHRASES
+        |--------------------------------------------------------------------------
+        |
+        | Examples:
+        |
+        | deliver on Kashmir Plaza
+        | deliver to Kashmir Plaza
+        | delivery to Kashmir Plaza
+        | delivery on Kashmir Plaza
+        | deliver at Kashmir Plaza
+        |
+        |--------------------------------------------------------------------------
+        */
+
+        if (
+            preg_match(
+                '/\b(?:deliver|delivery)\s+(?:on|to|at)\s+(.+?)(?:[?.!,]+)?$/iu',
+                $message,
+                $matches
+            )
+        ) {
+
+            $area = trim($matches[1]);
+
+            $area = preg_replace(
+                '/[?.!,]+$/',
+                '',
+                $area
+            );
+
+            if ($area !== '') {
+
+                $customerInfo['area'] = $area;
+                $customerInfo['delivery'] = true;
+            }
+        }
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | AREA - "I WANT DELIVERY TO..."
+        |--------------------------------------------------------------------------
+        |
+        | Examples:
+        |
+        | I want delivery to Kashmir Plaza
+        | send it to Model Town
+        |
+        |--------------------------------------------------------------------------
+        */
+
+        if (
+            preg_match(
+                '/\b(?:i want|i need|send it|send my order|deliver my order)\b.*?\b(?:delivery|deliver|send)\b.*?\b(?:to|on|at)\s+(.+?)(?:[?.!,]+)?$/iu',
+                $message,
+                $matches
+            )
+        ) {
+
+            $area = trim($matches[1]);
+
+            $area = preg_replace(
+                '/[?.!,]+$/',
+                '',
+                $area
+            );
+
+            if ($area !== '') {
+
+                $customerInfo['area'] = $area;
+                $customerInfo['delivery'] = true;
+            }
+        }
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | DELIVERY
+        |--------------------------------------------------------------------------
+        */
+
+        if (
+            preg_match(
+                '/\b(delivery|deliver|delivered)\b/i',
+                $message
+            )
+        ) {
+
+            $customerInfo['delivery'] = true;
+        }
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | PICKUP
+        |--------------------------------------------------------------------------
+        */
+
+        if (
+            preg_match(
+                '/\b(pickup|pick up|collect|collection)\b/i',
+                $message
+            )
+        ) {
+
+            $customerInfo['delivery'] = false;
+        }
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | PAYMENT METHOD
+        |--------------------------------------------------------------------------
+        */
+
+        if (
+            preg_match(
+                '/\b(cash|cash payment|pay cash)\b/i',
+                $message
+            )
+        ) {
+
+            $customerInfo['payment_method'] = 'Cash';
+        }
+    }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | FORMAT CUSTOMER INFORMATION
+    |--------------------------------------------------------------------------
+    */
+
+    private function formatCustomerInfo(
+        array $customerInfo
+    ): string {
+
+        return
+            "Name: " . ($customerInfo['name'] ?? 'Not provided') . "\n" .
+            "Phone: " . ($customerInfo['phone'] ?? 'Not provided') . "\n" .
+            "Area: " . ($customerInfo['area'] ?? 'Not provided') . "\n" .
+            "Address: " . ($customerInfo['address'] ?? 'Not provided') . "\n" .
+            "Delivery: " . $this->formatDeliveryValue(
+                $customerInfo['delivery'] ?? null
+            ) . "\n" .
+            "Payment method: " .
+            ($customerInfo['payment_method'] ?? 'Not provided');
+    }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | FORMAT DELIVERY VALUE
+    |--------------------------------------------------------------------------
+    */
+
+    private function formatDeliveryValue($value): string
+    {
+        if ($value === true) {
+            return 'Yes';
+        }
+
+        if ($value === false) {
+            return 'No - Pickup';
+        }
+
+        return 'Not selected';
+    }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | FORMAT ORDER INFORMATION
+    |--------------------------------------------------------------------------
+    */
+
+    private function formatOrderInfo(
+        array $orderInfo
+    ): string {
+
+        if (
+            empty($orderInfo['items']) ||
+            !is_array($orderInfo['items'])
+        ) {
+
+            return 'No confirmed order items yet.';
+        }
+
+
+        $output = '';
+
+
+        foreach (
+            $orderInfo['items']
+            as $index => $item
+        ) {
+
+            $output .= "\nItem " .
+                ($index + 1) .
+                ":\n";
+
+
+            if (isset($item['name'])) {
+
+                $output .=
+                    "Name: " .
+                    $item['name'] .
+                    "\n";
+            }
+
+
+            if (isset($item['quantity'])) {
+
+                $output .=
+                    "Quantity: " .
+                    $item['quantity'] .
+                    "\n";
+            }
+
+
+            if (isset($item['price'])) {
+
+                $output .=
+                    "Price: " .
+                    $item['price'] .
+                    "\n";
+            }
+
+
+            if (isset($item['option'])) {
+
+                $output .=
+                    "Option: " .
+                    $item['option'] .
+                    "\n";
+            }
+        }
+
+
+        return $output;
     }
 }

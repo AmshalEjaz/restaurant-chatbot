@@ -5,13 +5,12 @@ namespace App\Http\Controllers;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
 use thiagoalessio\TesseractOCR\TesseractOCR;
+use App\Models\KnowledgeDocument;
 
 class ChatController extends Controller
 {
     /*
-    |--------------------------------------------------------------------------
     | CHAT PAGE
-    |--------------------------------------------------------------------------
     */
 
     public function index()
@@ -28,9 +27,7 @@ class ChatController extends Controller
 
 
     /*
-    |--------------------------------------------------------------------------
     | MAIN CHAT
-    |--------------------------------------------------------------------------
     */
 
     public function chat(Request $request)
@@ -41,23 +38,25 @@ class ChatController extends Controller
 
         $userMessage = trim($request->message);
 
+
         /*
-        |--------------------------------------------------------------------------
-        | 1. LOAD MENU
-        |--------------------------------------------------------------------------
+
+        | 1. GET RAG CONTEXT
+
+        |
+        | RAG retrieves only the relevant restaurant/menu information.
+        |
         */
 
-        $menuText = $this->getMenu();
+        $ragContext = $this->getRagContext($userMessage);
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | 2. LOAD CUSTOMER INFORMATION
-        |--------------------------------------------------------------------------
+
         |
         | Laravel is the source of truth.
-        |
-        | Nothing here is hard-coded for a specific customer.
         |
         */
 
@@ -72,9 +71,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | 3. LOAD ORDER INFORMATION
-        |--------------------------------------------------------------------------
+
         */
 
         $orderInfo = session('order_info', [
@@ -83,9 +82,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | 4. NORMALIZE MESSAGE
-        |--------------------------------------------------------------------------
+
         */
 
         $normalized = strtolower(
@@ -94,9 +93,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | 5. GREETING
-        |--------------------------------------------------------------------------
+
         |
         | Do NOT send greetings to Ollama.
         |
@@ -113,23 +112,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | 6. EXTRACT CUSTOMER INFORMATION
-        |--------------------------------------------------------------------------
-        |
-        | This is dynamic.
-        |
-        | Example:
-        |
-        | "deliver on Kashmir Plaza"
-        |
-        | becomes:
-        |
-        | area = Kashmir Plaza
-        | delivery = true
-        |
-        | No area is hard-coded anywhere.
-        |
+
         */
 
         $this->extractCustomerInformation(
@@ -139,9 +124,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | 7. SAVE CUSTOMER INFORMATION IMMEDIATELY
-        |--------------------------------------------------------------------------
+
         */
 
         session([
@@ -151,13 +136,11 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | 8. DIRECT CUSTOMER MEMORY QUESTIONS
-        |--------------------------------------------------------------------------
+
         |
         | These do NOT need Ollama.
-        |
-        | Laravel already knows the answer.
         |
         */
 
@@ -175,12 +158,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | 9. DIRECT DELIVERY CHARGE
-        |--------------------------------------------------------------------------
-        |
-        | Delivery charge is fixed restaurant information.
-        |
+
         */
 
         if (
@@ -202,9 +182,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | 10. BUILD CUSTOMER INFORMATION FOR AI
-        |--------------------------------------------------------------------------
+
         */
 
         $customerInformationText = $this->formatCustomerInfo(
@@ -213,9 +193,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | 11. BUILD ORDER INFORMATION FOR AI
-        |--------------------------------------------------------------------------
+
         */
 
         $orderInformationText = $this->formatOrderInfo(
@@ -224,222 +204,242 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | 12. SYSTEM PROMPT
-        |--------------------------------------------------------------------------
+
         */
 
         $systemPrompt = <<<PROMPT
-            You are the AI customer assistant for The Crust Pizza.
+        You are the AI customer assistant for The Amdal's Pizza.
 
-            Your job is to understand the customer's message and respond naturally.
+        Your job is to understand the customer's message and respond naturally.
 
-            IMPORTANT ARCHITECTURE:
+        IMPORTANT ARCHITECTURE:
 
-            Laravel is the source of truth.
+        Laravel is the source of truth.
 
-            Laravel stores customer information and order information.
+        Laravel stores customer information and order information.
 
-            You MUST NOT invent information.
+        RAG provides relevant restaurant menu knowledge.
 
-            You MUST NOT guess information.
+        You MUST NOT invent information.
 
-            You MUST NOT assume information.
+        You MUST NOT guess information.
 
-            You MUST NOT create information that is not provided.
+        You MUST NOT assume information.
 
-            Use ONLY information available in:
+        You MUST NOT create information that is not provided.
 
-            - Restaurant Information
-            - Restaurant Menu
-            - Customer Information
-            - Order Information
-            - Conversation History
+        Use ONLY information available in:
 
-            CUSTOMER MEMORY:
+        - Restaurant Information
+        - RAG Menu Knowledge
+        - Customer Information
+        - Order Information
+        - Conversation History
 
-            The CUSTOMER INFORMATION section contains information already provided by
-            the customer during this conversation.
 
-            Treat that information as factual.
+        CUSTOMER MEMORY:
 
-            If a customer asks about their own information, use the stored information.
+        The CUSTOMER INFORMATION section contains information already provided by
+        the customer during this conversation.
 
-            For example:
+        Treat that information as factual.
 
-            Customer Information:
-            Area: customer's delivery area.
+        If a customer asks about their own information, use the stored information.
 
-            Customer:
-            What is my area?
+        NEVER say that information is unknown if it already exists in
+        CUSTOMER INFORMATION.
 
-            Correct response:
-            Your delivery area is [customer's delivery area, if customer provide].
+        NEVER ask the customer to repeat information that already exists.
 
-            NEVER say that the information is unknown if it already exists in
-            CUSTOMER INFORMATION.
+        CUSTOMER INFORMATION IS DYNAMIC.
 
-            NEVER ask the customer to repeat information that already exists.
+        The area, name, phone, address, delivery choice and payment method may be
+        different for every customer.
 
-            CUSTOMER INFORMATION IS DYNAMIC.
+        Never assume a specific area.
 
-            The area, name, phone, address, delivery choice and payment method may be
-            different for every customer.
+        Never assume a specific name.
 
-            Never assume a specific area.
+        Never assume a specific address.
 
-            Never assume a specific name.
+        Never assume a specific phone number.
 
-            Never assume a specific address.
 
-            Never assume a specific phone number.
+        LANGUAGE:
 
-            LANGUAGE:
+        Reply naturally in the same language style used by the customer.
 
-            Reply naturally in the same language style used by the customer.
+        If the customer writes in English:
+        Reply in English.
 
-            If the customer writes in English:
-            Reply in English.
+        If the customer writes in Roman Urdu:
+        Reply in Roman Urdu.
 
-            If the customer writes in Roman Urdu:
-            Reply in Roman Urdu.
+        If the customer writes in Urdu:
+        Reply in Urdu.
 
-            If the customer writes in Urdu:
-            Reply in Urdu.
+        If the customer mixes English and Roman Urdu:
+        Reply naturally in the same mixed style.
 
-            If the customer mixes English and Roman Urdu:
-            Reply naturally in the same mixed style.
+        Do not force English.
 
-            Do not force English.
+        Do not translate the customer's language unless necessary.
 
-            Do not translate the customer's language unless necessary.
 
-            MENU:
+        MENU / RAG KNOWLEDGE:
 
-            The restaurant menu below is the ONLY source of menu information.
+        The menu information provided below comes from the restaurant's RAG
+        knowledge base.
 
-            When the customer asks about menu items, use the menu.
+        This retrieved knowledge is the ONLY source of truth for menu-related
+        questions.
 
-            If the customer asks for ALL items in a category, search the complete menu
-            and provide all matching items.
+        Use ONLY the retrieved menu information.
 
-            Do not invent menu items.
+        Do NOT invent:
 
-            Do not invent prices.
+        - menu items
+        - prices
+        - ingredients
+        - sizes
+        - variants
+        - deals
+        - availability
+        - options
 
-            Do not invent ingredients.
+        If the requested menu information is not present in the retrieved
+        knowledge, say that the information is not available.
 
-            Do not invent sizes.
+        If multiple menu documents are provided for a category,
+        consider ALL of them before answering.
 
-            Do not invent deals.
+        If the customer asks for ALL items in a category,
+        list all relevant items available in the retrieved knowledge.
 
-            Do not invent options.
+        Never guess missing menu information.
 
-            If information is not present in the menu, say that the information is
-            not available.
 
-            PRICES:
+        PRICES:
 
-            Never guess a price.
+        Never guess a price.
 
-            Never invent a price.
+        Never invent a price.
 
-            Never perform unreliable mental arithmetic.
+        Never perform unreliable mental arithmetic.
 
-            Use exact menu prices.
+        Use exact prices from the RAG menu knowledge.
 
-            If Laravel has already provided an exact order total, use that total.
+        If Laravel has already provided an exact order total,
+        use that exact total.
 
-            Do not change Laravel's calculated values.
+        Do not change Laravel's calculated values.
 
-            DELIVERY:
 
-            The restaurant delivery charge is Rs. 200.
+        DELIVERY:
 
-            The customer's delivery area is stored dynamically in CUSTOMER INFORMATION.
+        The restaurant delivery charge is Rs. 200.
 
-            If an area exists there, use that exact area.
+        The customer's delivery area is stored dynamically in CUSTOMER INFORMATION.
 
-            Do not replace it with another area.
+        If an area exists there, use that exact area.
 
-            Do not invent delivery areas.
+        Do not replace it with another area.
 
-            Do not assume an area is deliverable unless that information is available.
+        Do not invent delivery areas.
 
-            ORDER MEMORY:
+        Do not assume an area is deliverable unless that information is available.
 
-            Use ORDER INFORMATION and CUSTOMER INFORMATION.
 
-            Do not ask the customer for information that is already available.
+        ORDER MEMORY:
 
-            Be concise.
+        Use ORDER INFORMATION and CUSTOMER INFORMATION.
 
-            Answer the customer's actual question.
+        Do not ask the customer for information that is already available.
 
-            Do not add unrelated information.
+        Do not invent order items.
 
-            RESTAURANT INFORMATION:
+        Do not invent quantities.
 
-            Restaurant:
-            The Crust Pizza
+        Do not invent prices.
 
-            Branch:
-            Gujrat Branch
+        Do not invent options.
 
-            Address:
-            Nazim Centre, Near Ramtalai Chowk, GT Road, Gujrat
+        Be concise.
 
-            Phone:
-            (053) 111 000 567
+        Answer the customer's actual question.
 
-            Opening:
-            11:00 AM
+        Do not add unrelated information.
 
-            Closing:
-            11:00 PM
 
-            Delivery charge:
-            Rs. 200
+        RESTAURANT INFORMATION:
 
-            CUSTOMER INFORMATION:
+        Restaurant:
+        The Amdal's Pizza
 
-            {$customerInformationText}
+        Branch:
+        Gujrat Branch
 
-            ORDER INFORMATION:
+        Address:
+        Nazim Centre, Near Ramtalai Chowk, GT Road, Gujrat
 
-            {$orderInformationText}
+        Phone:
+        (053) 111 000 567
 
-            RESTAURANT MENU:
+        Opening:
+        11:00 AM
 
-            {$menuText}
+        Closing:
+        11:00 PM
 
-            FINAL RULE:
+        Delivery charge:
+        Rs. 200
 
-            Never invent.
 
-            Never guess.
+        CUSTOMER INFORMATION:
 
-            Never overwrite customer information with assumptions.
+        {$customerInformationText}
 
-            Use the customer's stored information when answering questions about the
-            customer.
 
-            PROMPT;
+        ORDER INFORMATION:
+
+        {$orderInformationText}
+
+
+        RELEVANT MENU KNOWLEDGE FROM RAG:
+
+        {$ragContext}
+
+
+        FINAL RULE:
+
+        Never invent.
+
+        Never guess.
+
+        Never overwrite customer information with assumptions.
+
+        Use the customer's stored information when answering questions about
+        the customer.
+
+        Use only the retrieved RAG knowledge for menu-related answers.
+        PROMPT;
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | 13. LOAD CONVERSATION HISTORY
-        |--------------------------------------------------------------------------
+
         */
 
         $history = session('chat_history', []);
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | 14. ALWAYS KEEP FRESH SYSTEM PROMPT
-        |--------------------------------------------------------------------------
+
         */
 
         if (empty($history)) {
@@ -458,9 +458,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | 15. ADD CURRENT USER MESSAGE
-        |--------------------------------------------------------------------------
+
         */
 
         $history[] = [
@@ -470,12 +470,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | 16. LIMIT HISTORY
-        |--------------------------------------------------------------------------
-        |
-        | Small model ke liye history choti rakhna better hai.
-        |
+
         */
 
         $maxMessages = 10;
@@ -497,9 +494,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | 17. SEND TO OLLAMA
-        |--------------------------------------------------------------------------
+
         */
 
         try {
@@ -531,9 +528,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | 18. OLLAMA ERROR
-        |--------------------------------------------------------------------------
+
         */
 
         if ($response->failed()) {
@@ -545,9 +542,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | 19. GET AI RESPONSE
-        |--------------------------------------------------------------------------
+
         */
 
         $reply = $response->json('message.content');
@@ -562,9 +559,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | 20. SAVE ASSISTANT RESPONSE
-        |--------------------------------------------------------------------------
+
         */
 
         $history[] = [
@@ -574,22 +571,22 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | 21. SAVE EVERYTHING
-        |--------------------------------------------------------------------------
+
         */
 
         session([
-            'chat_history' => $history,
+            'chat_history'  => $history,
             'customer_info' => $customerInfo,
             'order_info'    => $orderInfo,
         ]);
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | 22. RETURN RESPONSE
-        |--------------------------------------------------------------------------
+
         */
 
         return response()->json([
@@ -599,9 +596,196 @@ class ChatController extends Controller
 
 
     /*
-    |--------------------------------------------------------------------------
+    | RAG CONTEXT
+    |
+    | Retrieves relevant menu documents from the knowledge_documents table.
+    |
+    */
+
+    private function getRagContext(string $userMessage): string
+    {
+        $message = strtolower(trim($userMessage));
+
+
+        /*
+
+        | CATEGORY SEARCH
+
+        |
+        | These searches retrieve ALL documents belonging to a category.
+        |
+        */
+
+        $categoryKeywords = [
+            'burger' => ['burger', 'burgers'],
+            'pizza' => ['pizza', 'pizzas'],
+            'side' => ['side', 'sides'],
+            'platter' => ['platter', 'platters'],
+            'deal' => ['deal', 'deals'],
+            'dessert' => ['dessert', 'desserts'],
+            'drink' => ['drink', 'drinks'],
+            'beverage' => ['beverage', 'beverages'],
+        ];
+
+
+        foreach ($categoryKeywords as $category => $keywords) {
+
+            foreach ($keywords as $keyword) {
+
+                if (str_contains($message, $keyword)) {
+
+                    $documents = KnowledgeDocument::query()
+                        ->where('restaurant_id', 1)
+                        ->where('source_type', 'menu')
+                        ->where(function ($query) use ($category) {
+
+                            $query->where(
+                                'title',
+                                'like',
+                                "%{$category}%"
+                            )
+                                ->orWhere(
+                                    'content',
+                                    'like',
+                                    "%Category:%{$category}%"
+                                );
+                        })
+                        ->get();
+
+
+                    if ($documents->isNotEmpty()) {
+
+                        return $documents
+                            ->map(function ($document) {
+
+                                return
+                                    "===== {$document->title} =====\n"
+                                    . $document->content;
+                            })
+                            ->implode("\n\n");
+                    }
+                }
+            }
+        }
+
+
+        /*
+
+        | SPECIFIC ITEM / NORMAL SEARCH
+
+        */
+
+        $message = preg_replace(
+            '/\b(what|whats|what\'s|is|are|do|does|you|have|your|the|a|an|how|much|many|can|i|get|give|me|please|tell|show|want|like|about|price|prices|cost|for|of|in|on|with)\b/i',
+            ' ',
+            $message
+        );
+
+
+        /*
+
+        | EXTRACT SEARCH WORDS
+
+        */
+
+        $words = preg_split(
+            '/\s+/',
+            $message,
+            -1,
+            PREG_SPLIT_NO_EMPTY
+        );
+
+
+        $words = array_map(function ($word) {
+
+            return preg_replace(
+                '/[^a-z0-9]+/',
+                '',
+                $word
+            );
+        }, $words);
+
+
+        $words = array_values(
+            array_filter($words, function ($word) {
+
+                return strlen($word) >= 3;
+            })
+        );
+
+
+        /*
+
+        | NO SEARCH WORDS
+
+        */
+
+        if (empty($words)) {
+
+            return 'No specific menu information was requested.';
+        }
+
+
+        /*
+
+        | SEARCH KNOWLEDGE DOCUMENTS
+
+        */
+
+        $documents = KnowledgeDocument::query()
+            ->where('restaurant_id', 1)
+            ->where('source_type', 'menu')
+            ->where(function ($query) use ($words) {
+
+                foreach ($words as $word) {
+
+                    $query->orWhere(
+                        'title',
+                        'like',
+                        "%{$word}%"
+                    )
+                        ->orWhere(
+                            'content',
+                            'like',
+                            "%{$word}%"
+                        );
+                }
+            })
+            ->limit(8)
+            ->get();
+
+
+        /*
+
+        | NOTHING FOUND
+
+        */
+
+        if ($documents->isEmpty()) {
+
+            return 'No relevant menu information was found.';
+        }
+
+
+        /*
+
+        | FORMAT RAG CONTEXT
+
+        */
+
+        return $documents
+            ->map(function ($document) {
+
+                return
+                    "===== {$document->title} =====\n"
+                    . $document->content;
+            })
+            ->implode("\n\n");
+    }
+
+
+    /*
     | GREETING DETECTOR
-    |--------------------------------------------------------------------------
     */
 
     private function isGreeting(string $message): bool
@@ -616,45 +800,27 @@ class ChatController extends Controller
 
 
     /*
-    |--------------------------------------------------------------------------
     | GREETING RESPONSE
-    |--------------------------------------------------------------------------
     */
 
     private function getGreetingReply(string $message): string
     {
-        /*
-        |--------------------------------------------------------------------------
-        | Roman Urdu / AOA style
-        |--------------------------------------------------------------------------
-        */
-
         if (
             preg_match(
                 '/^(aoa|a\.o\.a|a\s*o\s*a)$/iu',
                 trim($message)
             )
         ) {
+
             return 'Wa Alaikum Salam! How can I help you?';
         }
-
-        /*
-        |--------------------------------------------------------------------------
-        | Standard greeting
-        |--------------------------------------------------------------------------
-        */
 
         return 'Wa Alaikum Salam! How can I help you?';
     }
 
 
     /*
-    |--------------------------------------------------------------------------
     | CUSTOMER MEMORY QUESTIONS
-    |--------------------------------------------------------------------------
-    |
-    | Laravel answers these directly.
-    |
     */
 
     private function handleCustomerMemoryQuestion(
@@ -662,13 +828,10 @@ class ChatController extends Controller
         array $customerInfo
     ): ?string {
 
-        $messageLower = strtolower(trim($message));
-
-
         /*
-        |--------------------------------------------------------------------------
+
         | AREA
-        |--------------------------------------------------------------------------
+
         */
 
         if (
@@ -695,9 +858,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | NAME
-        |--------------------------------------------------------------------------
+
         */
 
         if (
@@ -724,9 +887,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | PHONE
-        |--------------------------------------------------------------------------
+
         */
 
         if (
@@ -758,9 +921,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | ADDRESS
-        |--------------------------------------------------------------------------
+
         */
 
         if (
@@ -787,9 +950,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | DELIVERY / PICKUP
-        |--------------------------------------------------------------------------
+
         */
 
         if (
@@ -810,10 +973,12 @@ class ChatController extends Controller
         ) {
 
             if ($customerInfo['delivery'] === true) {
+
                 return 'Your order is set for delivery.';
             }
 
             if ($customerInfo['delivery'] === false) {
+
                 return 'Your order is set for pickup.';
             }
 
@@ -822,9 +987,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | PAYMENT METHOD
-        |--------------------------------------------------------------------------
+
         */
 
         if (
@@ -855,9 +1020,7 @@ class ChatController extends Controller
 
 
     /*
-    |--------------------------------------------------------------------------
-    | LOAD MENU
-    |--------------------------------------------------------------------------
+    | LOAD MENU / OCR FALLBACK
     */
 
     private function getMenu(): string
@@ -866,9 +1029,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | USE EXISTING OCR TEXT
-        |--------------------------------------------------------------------------
+
         */
 
         if (
@@ -881,9 +1044,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | OCR MENU IMAGES
-        |--------------------------------------------------------------------------
+
         */
 
         $menuPath = public_path('menu');
@@ -918,9 +1081,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | SAVE OCR RESULT
-        |--------------------------------------------------------------------------
+
         */
 
         if (!empty($menuText)) {
@@ -937,15 +1100,7 @@ class ChatController extends Controller
 
 
     /*
-    |--------------------------------------------------------------------------
     | EXTRACT CUSTOMER INFORMATION
-    |--------------------------------------------------------------------------
-    |
-    | IMPORTANT:
-    |
-    | NO CUSTOMER AREA IS HARD-CODED.
-    |
-    |--------------------------------------------------------------------------
     */
 
     private function extractCustomerInformation(
@@ -953,11 +1108,10 @@ class ChatController extends Controller
         array &$customerInfo
     ): void {
 
-
         /*
-        |--------------------------------------------------------------------------
+
         | PHONE NUMBER
-        |--------------------------------------------------------------------------
+
         */
 
         if (
@@ -973,9 +1127,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | NAME
-        |--------------------------------------------------------------------------
+
         */
 
         if (
@@ -1004,9 +1158,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | ADDRESS
-        |--------------------------------------------------------------------------
+
         */
 
         if (
@@ -1033,18 +1187,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | AREA - EXPLICIT
-        |--------------------------------------------------------------------------
-        |
-        | Examples:
-        |
-        | my area is Kashmir Plaza
-        | area is Model Town
-        | my location is Lahore
-        | location is Kashmir Plaza
-        |
-        |--------------------------------------------------------------------------
+
         */
 
         if (
@@ -1071,19 +1216,7 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
         | AREA - DELIVERY PHRASES
-        |--------------------------------------------------------------------------
-        |
-        | Examples:
-        |
-        | deliver on Kashmir Plaza
-        | deliver to Kashmir Plaza
-        | delivery to Kashmir Plaza
-        | delivery on Kashmir Plaza
-        | deliver at Kashmir Plaza
-        |
-        |--------------------------------------------------------------------------
         */
 
         if (
@@ -1111,16 +1244,7 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
         | AREA - "I WANT DELIVERY TO..."
-        |--------------------------------------------------------------------------
-        |
-        | Examples:
-        |
-        | I want delivery to Kashmir Plaza
-        | send it to Model Town
-        |
-        |--------------------------------------------------------------------------
         */
 
         if (
@@ -1148,9 +1272,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | DELIVERY
-        |--------------------------------------------------------------------------
+
         */
 
         if (
@@ -1165,9 +1289,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | PICKUP
-        |--------------------------------------------------------------------------
+
         */
 
         if (
@@ -1182,9 +1306,9 @@ class ChatController extends Controller
 
 
         /*
-        |--------------------------------------------------------------------------
+
         | PAYMENT METHOD
-        |--------------------------------------------------------------------------
+
         */
 
         if (
@@ -1200,9 +1324,7 @@ class ChatController extends Controller
 
 
     /*
-    |--------------------------------------------------------------------------
     | FORMAT CUSTOMER INFORMATION
-    |--------------------------------------------------------------------------
     */
 
     private function formatCustomerInfo(
@@ -1210,31 +1332,46 @@ class ChatController extends Controller
     ): string {
 
         return
-            "Name: " . ($customerInfo['name'] ?? 'Not provided') . "\n" .
-            "Phone: " . ($customerInfo['phone'] ?? 'Not provided') . "\n" .
-            "Area: " . ($customerInfo['area'] ?? 'Not provided') . "\n" .
-            "Address: " . ($customerInfo['address'] ?? 'Not provided') . "\n" .
-            "Delivery: " . $this->formatDeliveryValue(
+            "Name: " .
+            ($customerInfo['name'] ?? 'Not provided') .
+            "\n" .
+
+            "Phone: " .
+            ($customerInfo['phone'] ?? 'Not provided') .
+            "\n" .
+
+            "Area: " .
+            ($customerInfo['area'] ?? 'Not provided') .
+            "\n" .
+
+            "Address: " .
+            ($customerInfo['address'] ?? 'Not provided') .
+            "\n" .
+
+            "Delivery: " .
+            $this->formatDeliveryValue(
                 $customerInfo['delivery'] ?? null
-            ) . "\n" .
+            ) .
+            "\n" .
+
             "Payment method: " .
             ($customerInfo['payment_method'] ?? 'Not provided');
     }
 
 
     /*
-    |--------------------------------------------------------------------------
     | FORMAT DELIVERY VALUE
-    |--------------------------------------------------------------------------
     */
 
     private function formatDeliveryValue($value): string
     {
         if ($value === true) {
+
             return 'Yes';
         }
 
         if ($value === false) {
+
             return 'No - Pickup';
         }
 
@@ -1243,9 +1380,7 @@ class ChatController extends Controller
 
 
     /*
-    |--------------------------------------------------------------------------
     | FORMAT ORDER INFORMATION
-    |--------------------------------------------------------------------------
     */
 
     private function formatOrderInfo(
@@ -1269,7 +1404,8 @@ class ChatController extends Controller
             as $index => $item
         ) {
 
-            $output .= "\nItem " .
+            $output .=
+                "\nItem " .
                 ($index + 1) .
                 ":\n";
 

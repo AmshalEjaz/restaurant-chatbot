@@ -321,20 +321,46 @@ class ChatController extends Controller
         Never guess missing menu information.
 
 
-        PRICES:
+        PRICES / ORDER TOTAL:
 
-        Never guess a price.
+        Laravel is the ONLY calculator.
 
-        Never invent a price.
+        Never calculate an order total yourself.
 
-        Never perform unreliable mental arithmetic.
+        Never add, subtract, multiply, or estimate prices yourself.
 
-        Use exact prices from the RAG menu knowledge.
+        Never perform mental arithmetic for an order.
 
-        If Laravel has already provided an exact order total,
-        use that exact total.
+        Use exact prices from the RAG menu knowledge for menu questions.
 
-        Do not change Laravel's calculated values.
+        IMPORTANT:
+
+        The ORDER INFORMATION section is authoritative for order calculations.
+
+        If Laravel provides:
+        - item price
+        - item subtotal
+        - order subtotal
+        - delivery charge
+        - final total
+
+        you MUST use those exact values.
+
+        NEVER change Laravel's calculated values.
+
+        NEVER recalculate the final total.
+
+        NEVER add another delivery charge if Laravel already included it.
+
+        If FINAL TOTAL is present in ORDER INFORMATION,
+        repeat that exact FINAL TOTAL.
+
+        If FINAL TOTAL is NOT present,
+        do NOT calculate a total yourself.
+
+        If the order contains multiple items,
+        do NOT calculate the total yourself.
+        Wait for the Laravel-calculated values in ORDER INFORMATION.
 
 
         DELIVERY:

@@ -454,18 +454,14 @@ class ChatController extends Controller
 
 
         /*
-
         | 13. LOAD CONVERSATION HISTORY
-
         */
 
         $history = session('chat_history', []);
 
 
         /*
-
         | 14. ALWAYS KEEP FRESH SYSTEM PROMPT
-
         */
 
         if (empty($history)) {
@@ -484,9 +480,7 @@ class ChatController extends Controller
 
 
         /*
-
         | 15. ADD CURRENT USER MESSAGE
-
         */
 
         $history[] = [
@@ -496,9 +490,7 @@ class ChatController extends Controller
 
 
         /*
-
         | 16. LIMIT HISTORY
-
         */
 
         $maxMessages = 10;
@@ -520,9 +512,7 @@ class ChatController extends Controller
 
 
         /*
-
         | 17. SEND TO OLLAMA
-
         */
 
         try {
@@ -554,9 +544,7 @@ class ChatController extends Controller
 
 
         /*
-
         | 18. OLLAMA ERROR
-
         */
 
         if ($response->failed()) {
@@ -568,9 +556,7 @@ class ChatController extends Controller
 
 
         /*
-
         | 19. GET AI RESPONSE
-
         */
 
         $reply = $response->json('message.content');
@@ -585,9 +571,7 @@ class ChatController extends Controller
 
 
         /*
-
         | 20. SAVE ASSISTANT RESPONSE
-
         */
 
         $history[] = [
@@ -597,9 +581,7 @@ class ChatController extends Controller
 
 
         /*
-
         | 21. SAVE EVERYTHING
-
         */
 
         session([
@@ -610,9 +592,7 @@ class ChatController extends Controller
 
 
         /*
-
         | 22. RETURN RESPONSE
-
         */
 
         return response()->json([
@@ -623,9 +603,7 @@ class ChatController extends Controller
 
     /*
     | RAG CONTEXT
-    |
     | Retrieves relevant menu documents from the knowledge_documents table.
-    |
     */
 
     private function getRagContext(string $userMessage): string
@@ -634,12 +612,8 @@ class ChatController extends Controller
 
 
         /*
-
         | CATEGORY SEARCH
-
-        |
         | These searches retrieve ALL documents belonging to a category.
-        |
         */
 
         $categoryKeywords = [
@@ -696,9 +670,7 @@ class ChatController extends Controller
 
 
         /*
-
         | SPECIFIC ITEM / NORMAL SEARCH
-
         */
 
         $message = preg_replace(
@@ -709,9 +681,7 @@ class ChatController extends Controller
 
 
         /*
-
         | EXTRACT SEARCH WORDS
-
         */
 
         $words = preg_split(
@@ -741,9 +711,7 @@ class ChatController extends Controller
 
 
         /*
-
         | NO SEARCH WORDS
-
         */
 
         if (empty($words)) {
@@ -753,9 +721,7 @@ class ChatController extends Controller
 
 
         /*
-
         | SEARCH KNOWLEDGE DOCUMENTS
-
         */
 
         $documents = KnowledgeDocument::query()
@@ -782,9 +748,7 @@ class ChatController extends Controller
 
 
         /*
-
         | NOTHING FOUND
-
         */
 
         if ($documents->isEmpty()) {
@@ -794,9 +758,7 @@ class ChatController extends Controller
 
 
         /*
-
         | FORMAT RAG CONTEXT
-
         */
 
         return $documents
@@ -855,9 +817,7 @@ class ChatController extends Controller
     ): ?string {
 
         /*
-
         | AREA
-
         */
 
         if (
@@ -883,12 +843,6 @@ class ChatController extends Controller
         }
 
 
-        /*
-
-        | NAME
-
-        */
-
         if (
             preg_match(
                 '/\bwhat is my name\b/i',
@@ -912,11 +866,6 @@ class ChatController extends Controller
         }
 
 
-        /*
-
-        | PHONE
-
-        */
 
         if (
             preg_match(
@@ -946,11 +895,6 @@ class ChatController extends Controller
         }
 
 
-        /*
-
-        | ADDRESS
-
-        */
 
         if (
             preg_match(
@@ -975,11 +919,6 @@ class ChatController extends Controller
         }
 
 
-        /*
-
-        | DELIVERY / PICKUP
-
-        */
 
         if (
             preg_match(
@@ -1011,12 +950,6 @@ class ChatController extends Controller
             return 'You have not selected delivery or pickup yet.';
         }
 
-
-        /*
-
-        | PAYMENT METHOD
-
-        */
 
         if (
             preg_match(
@@ -1055,9 +988,7 @@ class ChatController extends Controller
 
 
         /*
-
         | USE EXISTING OCR TEXT
-
         */
 
         if (
@@ -1070,9 +1001,7 @@ class ChatController extends Controller
 
 
         /*
-
         | OCR MENU IMAGES
-
         */
 
         $menuPath = public_path('menu');
@@ -1107,9 +1036,7 @@ class ChatController extends Controller
 
 
         /*
-
         | SAVE OCR RESULT
-
         */
 
         if (!empty($menuText)) {
@@ -1135,9 +1062,7 @@ class ChatController extends Controller
     ): void {
 
         /*
-
         | PHONE NUMBER
-
         */
 
         if (
@@ -1153,9 +1078,7 @@ class ChatController extends Controller
 
 
         /*
-
         | NAME
-
         */
 
         if (
@@ -1184,9 +1107,7 @@ class ChatController extends Controller
 
 
         /*
-
         | ADDRESS
-
         */
 
         if (
@@ -1213,9 +1134,7 @@ class ChatController extends Controller
 
 
         /*
-
         | AREA - EXPLICIT
-
         */
 
         if (
@@ -1298,9 +1217,7 @@ class ChatController extends Controller
 
 
         /*
-
         | DELIVERY
-
         */
 
         if (
@@ -1315,9 +1232,7 @@ class ChatController extends Controller
 
 
         /*
-
         | PICKUP
-
         */
 
         if (
@@ -1332,9 +1247,7 @@ class ChatController extends Controller
 
 
         /*
-
         | PAYMENT METHOD
-
         */
 
         if (
